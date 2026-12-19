@@ -23,7 +23,8 @@ import {
   Zap,
   HelpCircle,
   RefreshCw,
-  Play
+  Play,
+  Check
 } from 'lucide-react';
 
 export const InterviewLobbyPage = ({ session, onStartInterview, onBack }) => {
