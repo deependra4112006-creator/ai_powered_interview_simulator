@@ -1,3 +1,13 @@
+import { GoogleGenAI } from '@google/genai';
+const getGeminiClient = () => {
+  const apiKey = process.env.GEMINI_API_KEY;
+
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is missing');
+  }
+
+  return new GoogleGenAI({ apiKey });
+};
 import { getFilteredQuestions, QUESTION_BANK } from './questionBank.js';
 
 // Configuration check for LLM
@@ -9,7 +19,7 @@ export const getAIEngineStatus = () => {
     return {
       isLiveLLM: true,
       provider: 'Google Gemini',
-      model: 'gemini-1.5-flash',
+      model: 'gemini-3.8-flash',
       status: 'Live LLM API Connected'
     };
   }
@@ -344,45 +354,76 @@ function simulateAIEvaluation({
    LIVE LLM PROVIDER ADAPTERS (For when GEMINI_API_KEY is supplied)
    ========================================================================= */
 
-async function callGeminiGenerateQuestions({ role, experienceLevel, interviewMode, skills, count, difficulty }) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  const prompt = `You are a Principal Technical Interviewer at a top tech company.
-Generate ${count} realistic, challenging interview questions for:
-- Role: ${role}
-- Experience: ${experienceLevel}
-- Mode: ${interviewMode}
-- Key Skills: ${skills.join(', ') || 'Standard fundamentals'}
+async function callGeminiGenerateQuestions({
+  role,
+  experienceLevel,
+  interviewMode,
+  skills,
+  count,
+  difficulty
+}) {
+  const ai = getGeminiClient();
+
+  const prompt = `
+You are an expert technical interviewer.
+
+Generate exactly ${count} interview questions.
+
+Candidate details:
+- Job role: ${role}
+- Experience level: ${experienceLevel}
+- Interview mode: ${interviewMode}
+- Skills: ${Array.isArray(skills) ? skills.join(', ') : skills}
 - Difficulty: ${difficulty}
 
-Respond ONLY with a valid JSON array of objects with the following schema:
+Return ONLY a valid JSON array. Do not include markdown or explanations.
+
+Each question must follow this structure:
 [
   {
     "id": "q_1",
-    "questionText": "...",
-    "category": "${interviewMode === 'behavioral' ? 'Behavioral' : interviewMode === 'coding' ? 'Coding' : 'Technical'}",
+    "questionText": "Question text",
+    "category": "Technical",
     "difficulty": "${difficulty}",
-    "expectedConcepts": ["concept1", "concept2", "concept3"],
-    "hints": ["Hint 1", "Hint 2"],
-    "starterCode": "...",
-    "testCases": [{"input": "...", "expectedOutput": "...", "description": "..."}],
-    "idealAnswer": "..."
+    "expectedConcepts": ["concept1", "concept2"],
+    "hints": ["hint1", "hint2"],
+    "starterCode": "",
+    "testCases": [
+      {
+        "input": "sample input",
+        "expectedOutput": "sample output",
+        "description": "test description"
+      }
+    ],
+    "idealAnswer": "Detailed ideal answer"
   }
-]`;
+]
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json' }
-    })
+Ensure questions are relevant to the candidate's role and skills.
+Use unique IDs for every question.
+`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-3.8-flash',
+    contents: prompt,
+    config: {
+      responseMimeType: 'application/json'
+    }
   });
 
-  if (!res.ok) throw new Error(`Gemini API returned ${res.status}`);
-  const data = await res.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  return JSON.parse(rawText);
+  const rawText = response.text;
+
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response');
+  }
+
+  const questions = JSON.parse(rawText);
+
+  if (!Array.isArray(questions)) {
+    throw new Error('Gemini response is not a JSON array');
+  }
+
+  return questions;
 }
 
 async function callGeminiEvaluateAnswer({
@@ -395,48 +436,78 @@ async function callGeminiEvaluateAnswer({
   experienceLevel,
   interviewMode
 }) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  const prompt = `You are evaluating a candidate's interview answer.
-Target Role: ${role} (${experienceLevel})
-Interview Mode: ${interviewMode}
-Question: "${question.questionText}"
-Expected Concepts: ${JSON.stringify(question.expectedConcepts || [])}
-Model Answer Reference: "${question.idealAnswer || ''}"
+  const ai = getGeminiClient();
 
-Candidate Answer (Text/Voice): "${candidateAnswer}"
-Candidate Code (${codeLanguage}):
-${candidateCode}
+  const prompt = `
+You are an expert technical interview evaluator.
+
+Candidate details:
+- Target Role: ${role}
+- Experience Level: ${experienceLevel}
+- Interview Mode: ${interviewMode}
+
+Question: ${question.questionText}
+
+Expected Concepts:
+${JSON.stringify(question.expectedConcepts || [])}
+
+Model Answer:
+${question.idealAnswer || ''}
+
+Candidate Answer:
+${candidateAnswer || ''}
+
+Candidate Code (${codeLanguage || 'Not specified'}):
+${candidateCode || 'No code provided'}
+
 Time Taken: ${timeTakenSeconds} seconds
 
-Provide an accurate, constructive evaluation. Respond ONLY with valid JSON:
-{
-  "score": 85, // 0-100 overall
-  "relevance": 90, // 0-100
-  "technicalDepth": 85, // 0-100
-  "clarity": 88, // 0-100
-  "starScore": 80, // 0-100 (if behavioral, else 0)
-  "codeQuality": 85, // 0-100 (if coding, else 0)
-  "timeEfficiency": 90,
-  "strengths": ["...", "..."],
-  "improvements": ["...", "..."],
-  "feedbackText": "Comprehensive paragraph of constructive feedback"
-}`;
+Evaluate the candidate fairly and constructively.
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json' }
-    })
+Return ONLY valid JSON with these fields:
+{
+  "score": 85,
+  "relevance": 90,
+  "technicalDepth": 85,
+  "clarity": 88,
+  "starScore": 0,
+  "codeQuality": 0,
+  "timeEfficiency": 90,
+  "strengths": ["Strength 1", "Strength 2"],
+  "improvements": ["Improvement 1", "Improvement 2"],
+  "feedbackText": "Detailed constructive feedback"
+}
+
+Rules:
+- All scores must be numbers between 0 and 100.
+- starScore should be 0 if this is not a behavioral question.
+- codeQuality should be 0 if no coding is involved.
+- Give honest feedback based on the actual answer.
+- Do not invent information about the candidate.
+`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-3.8-flash',
+    contents: prompt,
+    config: {
+      responseMimeType: 'application/json'
+    }
   });
 
-  if (!res.ok) throw new Error(`Gemini API returned ${res.status}`);
-  const data = await res.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  const rawText = response.text;
+
+  if (!rawText) {
+    throw new Error('Gemini returned an empty evaluation');
+  }
+
   const result = JSON.parse(rawText);
+
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new Error('Gemini returned an invalid evaluation format');
+  }
+
   result.evaluatedAt = new Date().toISOString();
+
   return result;
 }
 
